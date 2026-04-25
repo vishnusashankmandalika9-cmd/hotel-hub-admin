@@ -165,7 +165,7 @@ function ServicesSection({ customerId, services }: { customerId: string; service
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => hotelStore.removeService(customerId, s.id)}
+              onClick={() => { void hotelStore.removeService(customerId, s.id); }}
               aria-label="Remove service"
             >
               <Trash2 className="h-4 w-4" />
