@@ -109,9 +109,13 @@ function Dashboard() {
                         <Button
                           variant="destructive"
                           size="sm"
-                          onClick={() => {
-                            hotelStore.checkout(c.id);
-                            toast.success(`Room ${c.room} checked out`);
+                          onClick={async () => {
+                            try {
+                              await hotelStore.checkout(c.id);
+                              toast.success(`Room ${c.room} checked out`);
+                            } catch (e) {
+                              toast.error((e as Error).message);
+                            }
                           }}
                         >
                           <Checkout className="h-4 w-4 mr-1.5" /> Checkout
@@ -182,13 +186,13 @@ function AddCustomerDialog({ availableRooms }: { availableRooms: number[] }) {
 
   function reset() { setFirst(""); setLast(""); setRoom(""); }
 
-  function submit() {
+  async function submit() {
     if (!first.trim() || !last.trim() || !room) {
       toast.error("Please fill all fields");
       return;
     }
     try {
-      hotelStore.addCustomer({ firstName: first, lastName: last, room: Number(room) });
+      await hotelStore.addCustomer({ firstName: first, lastName: last, room: Number(room) });
       toast.success(`${first} ${last} checked in to room ${room}`);
       reset();
       setOpen(false);

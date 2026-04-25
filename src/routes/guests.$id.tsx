@@ -82,10 +82,14 @@ function GuestDetail() {
             </div>
             <Button
               variant="secondary"
-              onClick={() => {
-                hotelStore.checkout(customer.id);
-                toast.success(`Room ${customer.room} checked out`);
-                navigate({ to: "/dashboard" });
+              onClick={async () => {
+                try {
+                  await hotelStore.checkout(customer.id);
+                  toast.success(`Room ${customer.room} checked out`);
+                  navigate({ to: "/dashboard" });
+                } catch (e) {
+                  toast.error((e as Error).message);
+                }
               }}
             >
               <Checkout className="h-4 w-4 mr-2" /> Checkout
@@ -103,10 +107,14 @@ function ServicesSection({ customerId, services }: { customerId: string; service
   const [tab, setTab] = useState<ServiceEntry["type"]>("Food Service");
   const [note, setNote] = useState("");
 
-  function add() {
-    hotelStore.addService(customerId, tab, note);
-    setNote("");
-    toast.success(`${tab} logged`);
+  async function add() {
+    try {
+      await hotelStore.addService(customerId, tab, note);
+      setNote("");
+      toast.success(`${tab} logged`);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
   }
 
   return (
