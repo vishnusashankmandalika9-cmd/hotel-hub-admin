@@ -1,4 +1,9 @@
-// Simple localStorage-backed store for customers + a tiny pub/sub so React re-renders.
+// Firestore-backed store for customers + a tiny pub/sub via onSnapshot.
+import {
+  collection, doc, addDoc, deleteDoc, updateDoc, onSnapshot,
+  query, orderBy, serverTimestamp, getDocs, where,
+} from "firebase/firestore";
+import { db } from "./firebase";
 
 export type ServiceEntry = {
   id: string;
@@ -16,86 +21,104 @@ export type Customer = {
   services: ServiceEntry[];
 };
 
-const KEY = "hotel.customers.v1";
 const AUTH_KEY = "hotel.auth.v1";
-
 const ADMIN_USER = "admin";
 const ADMIN_PASS = "admin123";
+const CUSTOMERS = "customers";
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
+let cache: Customer[] = [];
+let unsubscribe: (() => void) | null = null;
+let started = false;
 
-function read(): Customer[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = localStorage.getItem(KEY);
-    return raw ? (JSON.parse(raw) as Customer[]) : [];
-  } catch {
-    return [];
-  }
+function notify() {
+  listeners.forEach((l) => l());
 }
 
-function write(list: Customer[]) {
-  localStorage.setItem(KEY, JSON.stringify(list));
-  listeners.forEach((l) => l());
+function start() {
+  if (started || typeof window === "undefined") return;
+  started = true;
+  const q = query(collection(db, CUSTOMERS), orderBy("checkInAt", "desc"));
+  unsubscribe = onSnapshot(
+    q,
+    (snap) => {
+      cache = snap.docs.map((d) => {
+        const data = d.data() as Omit<Customer, "id">;
+        return { id: d.id, ...data, services: data.services ?? [] };
+      });
+      notify();
+    },
+    (err) => {
+      console.error("Firestore listen error:", err);
+    },
+  );
 }
 
 export const hotelStore = {
   subscribe(l: Listener) {
+    start();
     listeners.add(l);
-    return () => listeners.delete(l);
+    return () => {
+      listeners.delete(l);
+      if (listeners.size === 0 && unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+        started = false;
+      }
+    };
   },
   getCustomers(): Customer[] {
-    return read();
+    return cache;
   },
   getCustomer(id: string): Customer | undefined {
-    return read().find((c) => c.id === id);
+    return cache.find((c) => c.id === id);
   },
-  addCustomer(input: { firstName: string; lastName: string; room: number }) {
-    const list = read();
-    if (list.some((c) => c.room === input.room)) {
+  async addCustomer(input: { firstName: string; lastName: string; room: number }) {
+    // Guard against double-booking (cache check + server check).
+    if (cache.some((c) => c.room === input.room)) {
       throw new Error(`Room ${input.room} is already occupied`);
     }
-    const c: Customer = {
-      id: crypto.randomUUID(),
+    const existing = await getDocs(
+      query(collection(db, CUSTOMERS), where("room", "==", input.room)),
+    );
+    if (!existing.empty) {
+      throw new Error(`Room ${input.room} is already occupied`);
+    }
+    await addDoc(collection(db, CUSTOMERS), {
       firstName: input.firstName.trim(),
       lastName: input.lastName.trim(),
       room: input.room,
       checkInAt: Date.now(),
       services: [],
-    };
-    write([c, ...list]);
-    return c;
+      createdAt: serverTimestamp(),
+    });
   },
-  checkout(id: string) {
-    write(read().filter((c) => c.id !== id));
+  async checkout(id: string) {
+    await deleteDoc(doc(db, CUSTOMERS, id));
   },
-  addService(customerId: string, type: ServiceEntry["type"], note?: string) {
-    const list = read();
-    const idx = list.findIndex((c) => c.id === customerId);
-    if (idx === -1) return;
-    list[idx] = {
-      ...list[idx],
-      services: [
-        { id: crypto.randomUUID(), type, note: note?.trim() || undefined, at: Date.now() },
-        ...list[idx].services,
-      ],
+  async addService(customerId: string, type: ServiceEntry["type"], note?: string) {
+    const c = cache.find((x) => x.id === customerId);
+    if (!c) return;
+    const entry: ServiceEntry = {
+      id: crypto.randomUUID(),
+      type,
+      note: note?.trim() || undefined,
+      at: Date.now(),
     };
-    write(list);
+    await updateDoc(doc(db, CUSTOMERS, customerId), {
+      services: [entry, ...(c.services ?? [])],
+    });
   },
-  removeService(customerId: string, serviceId: string) {
-    const list = read();
-    const idx = list.findIndex((c) => c.id === customerId);
-    if (idx === -1) return;
-    list[idx] = {
-      ...list[idx],
-      services: list[idx].services.filter((s) => s.id !== serviceId),
-    };
-    write(list);
+  async removeService(customerId: string, serviceId: string) {
+    const c = cache.find((x) => x.id === customerId);
+    if (!c) return;
+    await updateDoc(doc(db, CUSTOMERS, customerId), {
+      services: (c.services ?? []).filter((s) => s.id !== serviceId),
+    });
   },
 };
 
-// All rooms: floors 1..5, rooms F01..F10  -> 101..110, 201..210, ...
 export const ALL_ROOMS: number[] = Array.from({ length: 5 }, (_, f) =>
   Array.from({ length: 10 }, (_, r) => (f + 1) * 100 + (r + 1)),
 ).flat();
@@ -104,7 +127,6 @@ export function floorOf(room: number) {
   return Math.floor(room / 100);
 }
 
-// --- auth ---
 export const auth = {
   isLoggedIn(): boolean {
     if (typeof window === "undefined") return false;
